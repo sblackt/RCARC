@@ -35,7 +35,7 @@ if ($method === 'GET') {
         ->fetchAll(PDO::FETCH_ASSOC);
 
     $photos = $pdo->query(
-        "SELECT p.id, p.filename, p.caption, c.slug AS category
+        "SELECT p.id, p.filename, p.caption, p.taken_at, c.slug AS category
          FROM photos p JOIN photo_categories c ON c.id = p.category_id
          ORDER BY COALESCE(p.taken_at, p.uploaded_at) DESC"
     )->fetchAll(PDO::FETCH_ASSOC);
@@ -46,6 +46,7 @@ if ($method === 'GET') {
             'id' => (int) $photo['id'],
             'category' => $photo['category'],
             'caption' => $photo['caption'],
+            'taken_at' => $photo['taken_at'],
         ];
     }
 
@@ -198,23 +199,72 @@ if ($method === 'POST') {
     ]);
     exit;
 }
+
 if ($method === 'PUT') {
     requireAdmin();
     requireCsrf();
-    $data = json_decode(file_get_contents('php://input'), true);
-    $id = $data['id'] ?? 0;
-    $categoryId = (int) ($data['category_id'] ?? 0);
 
-    if (!$id || !$categoryId) {
+    $data = json_decode(file_get_contents('php://input'), true);
+    $id = (int) ($data['id'] ?? 0);
+
+    if (!$id) {
         http_response_code(400);
-        echo json_encode(['error' => 'id and category_id are required']);
+        echo json_encode(['error' => 'id is required']);
         exit;
     }
 
-    $stmt = $pdo->prepare("UPDATE photos SET category_id = ? WHERE id = ?");
-    $stmt->execute([$categoryId, $id]);
+    // Update category
+    if (isset($data['category_id'])) {
+        $categoryId = (int) $data['category_id'];
 
-    echo json_encode(['success' => true]);
+        if (!$categoryId) {
+            http_response_code(400);
+            echo json_encode(['error' => 'Invalid category_id']);
+            exit;
+        }
+
+        $stmt = $pdo->prepare(
+            "UPDATE photos SET category_id = ? WHERE id = ?"
+        );
+        $stmt->execute([$categoryId, $id]);
+
+        echo json_encode(['success' => true]);
+        exit;
+    }
+
+    // Update date taken
+    if (array_key_exists('taken_at', $data)) {
+        $takenAt = trim($data['taken_at'] ?? '');
+
+        if ($takenAt === '') {
+            // Blank date means "no known date"
+            $takenAt = null;
+        } else {
+            $dt = DateTime::createFromFormat(
+                'Y-m-d',
+                $takenAt
+            );
+
+            if ($dt === false) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Invalid date format']);
+                exit;
+            }
+
+            $takenAt = $dt->format('Y-m-d H:i:s');
+        }
+
+        $stmt = $pdo->prepare(
+            "UPDATE photos SET taken_at = ? WHERE id = ?"
+        );
+        $stmt->execute([$takenAt, $id]);
+
+        echo json_encode(['success' => true]);
+        exit;
+    }
+
+    http_response_code(400);
+    echo json_encode(['error' => 'No supported field supplied']);
     exit;
 }
 

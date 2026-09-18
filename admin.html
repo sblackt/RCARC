@@ -307,6 +307,10 @@
         <select id="photo-category" name="category_id" required></select>
       </div>
       <div class="form-group">
+        <label for="photo-date">Date taken:</label>
+        <input type="date" id="photo-date" name="taken_at">
+      </div>      
+      <div class="form-group">
         <label for="photo-caption">Caption (optional):</label>
         <input type="text" id="photo-caption" name="caption">
       </div>
@@ -485,6 +489,167 @@
       fetchEvents();
 
       // ---------- Photo Gallery ----------
+      
+      function readExifDate(file) {
+        return new Promise((resolve) => {
+          if (!file || !/image\/jpeg/i.test(file.type)) {
+            resolve(null);
+            return;
+          }
+
+          const reader = new FileReader();
+
+          reader.onload = function (event) {
+            try {
+              const view = new DataView(event.target.result);
+
+              // JPEG files begin with FF D8
+              if (view.getUint16(0, false) !== 0xFFD8) {
+                resolve(null);
+                return;
+              }
+
+              let offset = 2;
+
+              while (offset < view.byteLength) {
+                if (view.getUint8(offset) !== 0xFF) {
+                  break;
+                }
+
+                const marker = view.getUint8(offset + 1);
+                const length = view.getUint16(offset + 2, false);
+
+                // APP1 / EXIF segment
+                if (marker === 0xE1) {
+                  const exifOffset = offset + 4;
+
+                  // "Exif\0\0"
+                  if (
+                    view.getUint32(exifOffset, false) === 0x45786966 &&
+                    view.getUint16(exifOffset + 4, false) === 0
+                  ) {
+                    const tiffOffset = exifOffset + 6;
+                    const littleEndian =
+                      view.getUint16(tiffOffset, false) === 0x4949;
+
+                    const get16 = (pos) =>
+                      view.getUint16(pos, littleEndian);
+
+                    const get32 = (pos) =>
+                      view.getUint32(pos, littleEndian);
+
+                    const firstIfdOffset =
+                      tiffOffset + get32(tiffOffset + 4);
+
+                    const entries = get16(firstIfdOffset);
+
+                    let exifIfdOffset = null;
+
+                    // Find ExifIFDPointer (0x8769)
+                    for (let i = 0; i < entries; i++) {
+                      const entry = firstIfdOffset + 2 + (i * 12);
+                      const tag = get16(entry);
+
+                      if (tag === 0x8769) {
+                        exifIfdOffset =
+                          tiffOffset + get32(entry + 8);
+                        break;
+                      }
+                    }
+
+                    if (exifIfdOffset === null) {
+                      resolve(null);
+                      return;
+                    }
+
+                    const exifEntries = get16(exifIfdOffset);
+
+                    // Find DateTimeOriginal (0x9003)
+                    for (let i = 0; i < exifEntries; i++) {
+                      const entry = exifIfdOffset + 2 + (i * 12);
+                      const tag = get16(entry);
+
+                      if (tag === 0x9003) {
+                        const count = get32(entry + 4);
+
+                        let stringOffset;
+
+                        if (count <= 4) {
+                          stringOffset = entry + 8;
+                        } else {
+                          stringOffset =
+                            tiffOffset + get32(entry + 8);
+                        }
+
+                        let dateString = '';
+
+                        for (let j = 0; j < count - 1; j++) {
+                          dateString += String.fromCharCode(
+                            view.getUint8(stringOffset + j)
+                          );
+                        }
+
+                        // EXIF: YYYY:MM:DD HH:MM:SS
+                        // HTML date input: YYYY-MM-DD
+                        const match = dateString.match(
+                          /^(\d{4}):(\d{2}):(\d{2})/
+                        );
+
+                        if (match) {
+                          resolve(
+                            `${match[1]}-${match[2]}-${match[3]}`
+                          );
+                          return;
+                        }
+                      }
+                    }
+                  }
+                }
+
+                // SOS or EOI means we're done looking
+                if (marker === 0xDA || marker === 0xD9) {
+                  break;
+                }
+
+                offset += 2 + length;
+              }
+
+              resolve(null);
+            } catch (error) {
+              console.warn('Unable to read EXIF date:', error);
+              resolve(null);
+            }
+          };
+
+          reader.onerror = function () {
+            resolve(null);
+          };
+
+          reader.readAsArrayBuffer(file);
+        });
+      }
+
+      document.getElementById('photo-file').addEventListener(
+        'change',
+        async function () {
+          const dateInput = document.getElementById('photo-date');
+
+          // Clear the previous photo's date first
+          dateInput.value = '';
+
+          const file = this.files[0];
+
+          if (!file) {
+            return;
+          }
+
+          const exifDate = await readExifDate(file);
+
+          if (exifDate) {
+            dateInput.value = exifDate;
+          }
+        }
+      );
       function showGalleryError(message) {
         const errorDiv = document.getElementById('gallery-error');
         errorDiv.textContent = message;
@@ -541,12 +706,27 @@
           const photo = images[filename];
           const card = document.createElement('div');
           card.className = 'photo-card';
+          const dateValue = photo.taken_at
+            ? photo.taken_at.slice(0, 10)
+            : '';
+
           card.innerHTML = `
             <img src="img/gallery/${filename}" alt="${photo.caption || filename}" loading="lazy">
+
             <select class="photo-category-select"></select>
+
+            <div class="photo-meta">
+              <label>Date taken:</label>
+              <input
+                type="date"
+                class="photo-date-input"
+                value="${dateValue}"
+              >
+              <button type="button" class="update-date-button">Update Date</button>
+            </div>
+
             <button type="button" class="delete-button">Delete</button>
           `;
-
           const select = card.querySelector('.photo-category-select');
           categories.forEach(cat => {
             const option = document.createElement('option');
@@ -556,6 +736,12 @@
             select.appendChild(option);
           });
           select.addEventListener('change', () => updatePhotoCategory(photo.id, select.value));
+          const dateInput = card.querySelector('.photo-date-input');
+          const dateButton = card.querySelector('.update-date-button');
+
+          dateButton.addEventListener('click', () => {
+            updatePhotoDate(photo.id, dateInput.value);
+          });
 
           card.querySelector('.delete-button').addEventListener('click', () => deletePhoto(photo.id));
           grid.appendChild(card);
@@ -580,6 +766,31 @@
           fetchGallery();
         });
     }
+    function updatePhotoDate(id, takenAt) {
+      fetch('gallery-api.php', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken
+        },
+        body: JSON.stringify({
+          id,
+          taken_at: takenAt
+        })
+      })
+        .then(response => response.json())
+        .then(result => {
+          if (result.success) {
+            fetchGallery();
+          } else {
+            showGalleryError(result.error || 'Error updating photo date');
+          }
+        })
+        .catch(error => {
+          showGalleryError('Error updating photo date: ' + error.message);
+        });
+    }
+
 
       document.getElementById('category-form').addEventListener('submit', function (e) {
         e.preventDefault();
