@@ -13,8 +13,11 @@ Amateur Radio Club) on shared cPanel hosting.
 - `index.html` — homepage: welcome, upcoming-events preview, nets, "what is amateur radio", membership modal
 - `events.html` — full events calendar (`event-calendar.js`) with detail popups (`events-details.js`)
 - `gallery.html` — categorized photo gallery, backed by `gallery-api.php`
-- `admin.html` — admin panel, Events tab + Photos tab, gated by a client-side password prompt
-- `about.html`, `history.html` — club info and history
+- `admin.html` — admin panel, Events tab + Photos tab, gated by a server-side login
+  (`login.php`)
+- `about.html`, `history.html` — club info and history. The club holds both VA3ZRR and VE3ZRR and uses
+  them for slightly different purposes, so seeing both on the site is intentional — don't "fix" one to
+  match the other.
 - `get-started.html`, `get-licensed.html` — onboarding content for new hams
 - `morse.html` — interactive Morse code trainer
 - `netinfo.html` — net schedule/info
@@ -27,17 +30,29 @@ shared via a template (there's no templating system to share it with).
 
 ## Backend / API
 
-- `api.php` — events CRUD (GET/POST/PUT/DELETE on the `events` table). **No authentication on any
-  method** — anyone who knows the URL can create, edit, or delete events. This is a step beyond the
-  documented "accepted debt" below: `gallery-api.php` at least checks an admin secret on writes,
-  `api.php` checks nothing.
-- `gallery-api.php` — photo/category CRUD against `photos`/`photo_categories`. POST/PUT/DELETE require
-  an `X-Admin-Secret` header (or `admin_secret` POST field), checked with `hash_equals` against a
-  hardcoded secret. Also validates file type/size on upload and blocks PHP execution inside
-  `img/gallery/` via that directory's own `.htaccess`.
+- `config.php` — returns the config array (DB credentials, `admin_password_hash`). Uses the first source
+  it finds: `config.local.php` (gitignored, development machines only), then `rcarc-config.php` one
+  level above the web root (production: `/home/rcarc/rcarc-config.php`, not in this repo), then `RCARC_*`
+  environment variables. Never put real credentials in `config.php` itself.
+- `auth.php` — PHP session handling and shared helpers: `requireAdmin()` (401 if not logged in),
+  `requireCsrf()` (403 unless the `X-CSRF-Token` header matches the session), and `loginAdmin()`, which
+  checks the password with `password_verify` against `admin_password_hash`. Admin sessions expire after
+  30 minutes of inactivity.
+- `login.php` — GET returns session status plus the CSRF token if logged in; POST logs in with a JSON
+  `password`.
+- `logout.php` — POST only, requires the CSRF token.
+- `api.php` — events CRUD on the `events` table. GET is public; POST/PUT/DELETE call `requireAdmin()`
+  and `requireCsrf()`.
+- `gallery-api.php` — photo/category CRUD against `photos`/`photo_categories`. GET is public;
+  POST/PUT/DELETE call `requireAdmin()` and `requireCsrf()`. Also validates file type/size on upload and
+  reads the EXIF capture date from JPEGs. PHP execution inside `img/gallery/` is blocked by that
+  directory's own `.htaccess`.
 - `youtube-api.php` — server-side proxy to the YouTube Data API v3, keeps the API key out of client JS
-  (GET only).
-- `youtube-rss.php` — parses the club's YouTube channel RSS feed as an alternate/fallback data source.
+  (GET only). No page currently calls it.
+- `youtube-rss.php` — parses the club's YouTube channel RSS feed. This is what `events.html`
+  uses for the video list; no API key needed.
+
+Any new endpoint or method that writes data must call `requireAdmin()` and `requireCsrf()` too.
 
 ## Database (`rcarc_event_manager`)
 
@@ -45,7 +60,8 @@ shared via a template (there's no templating system to share it with).
   details, presenter, link
 - `photo_categories` — id, slug, label, description
 - `photos` — id, filename (randomly generated on upload, not the original name), original_filename,
-  category_id, caption
+  category_id, caption, taken_at (capture date, nullable), uploaded_at. The gallery sorts by `taken_at`,
+  falling back to `uploaded_at`; see `PRODUCTION_NOTES.md` for the `taken_at` migration.
 
 ## Membership form data flow
 
@@ -62,10 +78,8 @@ Not worth cleaning up unprompted, but don't be confused by them:
 - `gallery-config.json` — pre-database gallery config, superseded 2026-08-12 when the gallery moved to
   DB-backed storage. No longer referenced by any JS or HTML.
 - `insert` — one-time SQL seed for initial breakfast/meeting event rows, already run against production.
-- `SECURITY_SETUP.md` — describes a server-side-hashed admin password via `auth.php` and a "secure"
-  posture that was **never actually implemented**. `auth.php` does not exist in this repo. The real
-  current state is what's documented below: a hardcoded plaintext password checked client-side in
-  `admin.html`. Treat that file as aspirational, not a description of current behavior.
+- `SECURITY_SETUP.md` — out of date. It says to set the admin password by editing a hash in `auth.php`,
+  but the hash now comes from the config source described under Backend / API (`admin_password_hash`).
 
 ## Auto-deploy — work on a branch, not directly on main
 
@@ -106,10 +120,6 @@ Because of this:
 (User-approved trade-offs for this club site — don't re-raise unless something material changes, e.g.
 the site starts handling payments.)
 
-- DB password (`api.php`, `gallery-api.php`) and the YouTube API key (`youtube-api.php`) are hardcoded
-  in plaintext in this public repo.
-- Admin login (`admin.html`) is a hardcoded plaintext JS constant, checked client-side only.
-- `api.php`'s write methods have no auth check at all (see Backend/API above) — anyone can create,
-  edit, or delete events.
+- The YouTube API key (`youtube-api.php`) is hardcoded in plaintext in this public repo.
 - The "Join the Club" membership form collects real PII (name, email, phone, address) and submits it
   directly to an external Google Apps Script endpoint — outside this repo, not covered by anything here.
